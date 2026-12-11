@@ -68,6 +68,11 @@ class LogReadError(Exception):
 
 
 def _read_log(path: Path | None) -> str:
+    # `-` is the near-universal stand-in for stdin. Intercept it before the
+    # path lookup so `--log -` reads the pipe instead of dead-ending on
+    # "log file not found: -", and so it shares the bare-pipe code path.
+    if path is not None and str(path) == "-":
+        path = None
     if path is None:
         stdin = sys.stdin
         # No --log and an interactive terminal on stdin means there is nothing
@@ -118,7 +123,7 @@ def _empty_log_exit(raw_log: str, log_path: Path | None, command: str) -> int | 
     """
     if raw_log.strip():
         return None
-    source = f"--log {log_path}" if log_path is not None else "stdin"
+    source = f"--log {log_path}" if log_path is not None and str(log_path) != "-" else "stdin"
     print(f"patchrail {command}: log input is empty (checked {source})", file=sys.stderr)
     print(
         "hint: if you piped `gh run view --log-failed`, the run's logs may have "
@@ -4054,7 +4059,7 @@ def _ci_pilot_pack(args: argparse.Namespace) -> int:
     redacted_log = str(redaction["text"])
     result = classify_ci_log(redacted_log)
     report = _render_markdown(result)
-    source_name = args.log.name if args.log is not None else "stdin"
+    source_name = args.log.name if args.log is not None and str(args.log) != "-" else "stdin"
 
     manifest = {
         "schema_version": "patchrail.ci_pilot_pack.v1",
@@ -5047,7 +5052,11 @@ def _build_parser() -> argparse.ArgumentParser:
     ci_subparsers = ci_parser.add_subparsers(dest="ci_command", required=True)
 
     explain = ci_subparsers.add_parser("explain", help="Explain a failed CI log.")
-    explain.add_argument("--log", type=Path, help="CI log file. Reads stdin when omitted.")
+    explain.add_argument(
+        "--log",
+        type=Path,
+        help="CI log file. Reads stdin when omitted or when --log is -.",
+    )
     explain.add_argument(
         "--redact",
         action="store_true",
@@ -5081,7 +5090,11 @@ def _build_parser() -> argparse.ArgumentParser:
     classes.set_defaults(func=_ci_classes)
 
     classify = ci_subparsers.add_parser("classify", help="Emit machine-readable CI classification.")
-    classify.add_argument("--log", type=Path, help="CI log file. Reads stdin when omitted.")
+    classify.add_argument(
+        "--log",
+        type=Path,
+        help="CI log file. Reads stdin when omitted or when --log is -.",
+    )
     classify.add_argument(
         "--redact",
         action="store_true",
@@ -5150,7 +5163,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "pilot-pack",
         help="Create a local consent-only pilot pack from one CI log.",
     )
-    pilot_pack.add_argument("--log", type=Path, help="CI log file. Reads stdin when omitted.")
+    pilot_pack.add_argument(
+        "--log",
+        type=Path,
+        help="CI log file. Reads stdin when omitted or when --log is -.",
+    )
     pilot_pack.add_argument(
         "--out-dir",
         type=Path,
@@ -5300,7 +5317,11 @@ def _build_parser() -> argparse.ArgumentParser:
     adoption_event.set_defaults(func=_ci_adoption_event)
 
     redact = subparsers.add_parser("redact", help="Redact secrets, emails and home paths locally.")
-    redact.add_argument("--log", type=Path, help="CI log file. Reads stdin when omitted.")
+    redact.add_argument(
+        "--log",
+        type=Path,
+        help="CI log file. Reads stdin when omitted or when --log is -.",
+    )
     redact.add_argument(
         "--format",
         choices=["text", "json"],
