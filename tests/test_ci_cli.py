@@ -3232,6 +3232,88 @@ class PatchRailCITests(unittest.TestCase):
         self.assertNotIn("Traceback (most recent call last)", err)
         self.assertEqual(stdout.getvalue(), "")
 
+    def test_ci_explain_log_dash_reads_stdin_like_bare_pipe(self) -> None:
+        # `-` is the near-universal stand-in for stdin. `--log -` used to be
+        # taken as a path and dead-end on "log file not found: -"; it must read
+        # the pipe and classify identically to the bare pipe.
+        log = "##[error]exit code 1\nModuleNotFoundError: No module named foo\n"
+
+        bare_stdout = StringIO()
+        original_stdin = sys.stdin
+        sys.stdin = StringIO(log)
+        try:
+            with redirect_stdout(bare_stdout):
+                bare_exit = main(["ci", "explain", "--format", "json"])
+        finally:
+            sys.stdin = original_stdin
+
+        dash_stdout = StringIO()
+        stderr = StringIO()
+        sys.stdin = StringIO(log)
+        try:
+            with redirect_stdout(dash_stdout), redirect_stderr(stderr):
+                dash_exit = main(["ci", "explain", "--log", "-", "--format", "json"])
+        finally:
+            sys.stdin = original_stdin
+
+        self.assertEqual(bare_exit, 0)
+        self.assertEqual(dash_exit, 0)
+        self.assertNotIn("log file not found", stderr.getvalue())
+        self.assertEqual(dash_stdout.getvalue(), bare_stdout.getvalue())
+
+    def test_ci_classify_log_dash_reads_stdin(self) -> None:
+        log = "FAILED tests/test_app.py::test_ok - AssertionError\n"
+        stdout = StringIO()
+        stderr = StringIO()
+        original_stdin = sys.stdin
+        sys.stdin = StringIO(log)
+        try:
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                exit_code = main(["ci", "classify", "--log", "-", "--format", "json"])
+        finally:
+            sys.stdin = original_stdin
+
+        self.assertEqual(exit_code, 0)
+        self.assertNotIn("log file not found", stderr.getvalue())
+        self.assertNotEqual(json.loads(stdout.getvalue())["failure_class"], "")
+
+    def test_redact_log_dash_reads_stdin(self) -> None:
+        stdout = StringIO()
+        stderr = StringIO()
+        original_stdin = sys.stdin
+        sys.stdin = StringIO("token=ghp_abcdefghijklmnopqrstuvwxyz0123456789\n")
+        try:
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                exit_code = main(["redact", "--log", "-"])
+        finally:
+            sys.stdin = original_stdin
+
+        self.assertEqual(exit_code, 0)
+        self.assertNotIn("log file not found", stderr.getvalue())
+        self.assertNotIn("ghp_abcdefghijklmnopqrstuvwxyz0123456789", stdout.getvalue())
+
+    def test_ci_pilot_pack_log_dash_reads_stdin(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_dir = Path(tmpdir) / "pilot-pack"
+            stdout = StringIO()
+            stderr = StringIO()
+            original_stdin = sys.stdin
+            sys.stdin = StringIO("ModuleNotFoundError: No module named foo\n")
+            try:
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    exit_code = main(
+                        ["ci", "pilot-pack", "--log", "-", "--out-dir", str(out_dir)]
+                    )
+            finally:
+                sys.stdin = original_stdin
+
+            self.assertEqual(exit_code, 0)
+            self.assertNotIn("log file not found", stderr.getvalue())
+            manifest = json.loads(
+                (out_dir / "pilot-manifest.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(manifest["source"]["source_log_name"], "stdin")
+
 
 if __name__ == "__main__":
     unittest.main()
